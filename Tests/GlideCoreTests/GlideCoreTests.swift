@@ -80,3 +80,69 @@ private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask
     let fixed = day(2026, 10, 5)
     #expect(finalizeLine("9:00 class", now: fixed) == "9:00 class @created(2026-10-05) @due(2026-10-05)")
 }
+
+@Test func finalizePromotesNilDueWhenTimeAppears() {
+    let fixed = Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 12))!
+    let once = finalizeLine("[] 9:00 @created(2026-10-18) @due(nil)", now: fixed)
+    #expect(once == "[] 9:00 @created(2026-10-18) @due(2026-10-18)")
+    #expect(finalizeLine(once, now: fixed) == once)
+}
+
+@Test func finalizeKeepsNilDueWithoutTime() {
+    let fixed = Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 12))!
+    let line = "[] lunch @created(2026-10-18) @due(nil)"
+    #expect(finalizeLine(line, now: fixed) == line)
+}
+
+@Test func finalizeKeepsExplicitDueWhenTimeAppears() {
+    let fixed = Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 12))!
+    let line = "[] 9:00 @created(2026-10-18) @due(2026-10-25)"
+    #expect(finalizeLine(line, now: fixed) == line)
+}
+
+private func tempStore() throws -> (NoteStore, URL) {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return (NoteStore(directory: dir), dir)
+}
+
+@Test func createNoteRejectsCaseInsensitiveDuplicate() throws {
+    let (store, _) = try tempStore()
+    _ = try store.createNote(named: "Calc")
+    #expect(throws: NoteNameError.alreadyExists) { try store.createNote(named: "calc") }
+}
+
+@Test func createNoteTrimsAndReturnsName() throws {
+    let (store, _) = try tempStore()
+    #expect(try store.createNote(named: "  Calc  ") == "Calc")
+}
+
+@Test func createNoteRejectsBadNames() throws {
+    let (store, _) = try tempStore()
+    let bad = ["", "   ", "a/b", "../x", ".hidden", "a:b", "a\\b", "a\nb", String(repeating: "a", count: 101)]
+    for name in bad {
+        #expect(throws: NoteNameError.self) { try store.createNote(named: name) }
+    }
+}
+
+@Test func existingNoteStillSaves() throws {
+    let (store, _) = try tempStore()
+    try store.write("one", to: "Today")
+    try store.write("two", to: "Today")
+    #expect(try store.read("Today") == "two")
+}
+
+@Test func writeCannotEscapeFolder() throws {
+    let (store, dir) = try tempStore()
+    let marker = "escape-\(UUID().uuidString)"
+    let outside = dir.deletingLastPathComponent().appendingPathComponent("\(marker).md")
+    defer { try? FileManager.default.removeItem(at: outside) }
+    
+    #expect(throws: NoteNameError.invalidCharacters) { try store.write("x", to: "../\(marker)") }
+    #expect(!FileManager.default.fileExists(atPath: outside.path))
+}
+
+@Test func readCannotEscapeFolder() throws {
+    let (store, _) = try tempStore()
+    #expect(throws: NoteNameError.invalidCharacters) { _ = try store.read("../anything") }
+}

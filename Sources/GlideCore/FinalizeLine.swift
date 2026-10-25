@@ -9,18 +9,22 @@ import Foundation
 
 public func finalizeLine(_ line: String, defaultDue: Date? = nil, now: Date = Date()) -> String {
     guard case .task(let task) = parseLine(line) else { return line }
-    guard !task.text.isEmpty else {return line}
+    let formatter = makeTagDateFormatter()
+    var result = line
+    
+    if task.time != nil, let match = result.firstMatch(of: /@due\(nil\)/) {
+        result.replaceSubrange(match.range, with: "@due(\(formatter.string(from: now)))")
+    }
+    
+    guard !task.text.isEmpty else {return result}
     
     let needsCreated = needsCreatedDate(line: line)
     let needsDue = needsDueDate(line: line)
     guard needsCreated || needsDue else { return line }
     
-    var result = line
     while let last = result.last, last == " " || last == "\t" {
         result.removeLast()
     }
-    
-    let formatter = makeTagDateFormatter()
     
     if needsCreated {
         result += " @created(\(formatter.string(from: now)))"

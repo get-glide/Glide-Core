@@ -7,6 +7,13 @@
 
 import Foundation
 
+public enum NoteNameError: Error, Equatable {
+    case empty
+    case tooLong
+    case invalidCharacters
+    case alreadyExists
+}
+
 public struct NoteStore{
     public let directory: URL
     
@@ -15,20 +22,17 @@ public struct NoteStore{
     }
     
     public func read(_ name: String) throws -> String{
-        let url = directory.appendingPathComponent("\( name).md")
-        
-        let contents = try String(contentsOf: url, encoding: .utf8)
-        
-        return contents
+        let url = try noteURL(name)
+        return try String(contentsOf: url, encoding: .utf8)
     }
     
     public func write(_ contents: String, to name: String) throws {
-        let url = directory.appendingPathComponent("\( name).md")
+        let url = try noteURL(name)
         try contents.write(to: url, atomically: true, encoding: .utf8)
     }
     
     public func delete(_ name: String) throws {
-        let url = directory.appendingPathComponent("\(name).md")
+        let url = try noteURL(name)
         try FileManager.default.removeItem(at: url)
     }
     
@@ -54,6 +58,36 @@ public struct NoteStore{
         let glideFolder = documents.appendingPathComponent("Glide", isDirectory: true)
         try FileManager.default.createDirectory(atPath: glideFolder.path, withIntermediateDirectories: true)
         return NoteStore(directory: glideFolder)
+    }
+    static func cleanedNewName(_ raw: String) throws -> String {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw NoteNameError.empty }
+        guard name.count <= 100 else { throw NoteNameError.tooLong }
+        
+        let banned = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        guard name.rangeOfCharacter(from: banned) == nil, !name.hasPrefix(".") else {
+            throw NoteNameError.invalidCharacters
+        }
+        return name
+    }
+    
+    private static func key(_ name: String) -> String {
+        name.precomposedStringWithCanonicalMapping.lowercased()
+    }
+    
+    public func createNote(named raw: String) throws -> String {
+        let name = try Self.cleanedNewName(raw)
+        let taken = Set(try listNotes().map(Self.key))
+        guard !taken.contains(Self.key(name)) else { throw NoteNameError.alreadyExists }
+        try write("", to: name)
+        return name
+    }
+    
+    func noteURL(_ name: String) throws -> URL {
+        guard !name.isEmpty, !name.contains("/"), !name.contains("\0") else {
+            throw NoteNameError.invalidCharacters
+        }
+        return directory.appendingPathComponent("\(name).md")
     }
     
     public func search(_ query: String) throws -> [SearchResult] {
