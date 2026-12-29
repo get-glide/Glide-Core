@@ -2,8 +2,8 @@ import Testing
 import Foundation
 @testable import GlideCore
 
-private func day(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12) -> Date {
-    Calendar.current.date(from: DateComponents(year: y, month: m, day: d, hour: hour))!
+private func day(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12, minute: Int = 0) -> Date {
+    Calendar.current.date(from: DateComponents(year: y, month: m, day: d, hour: hour, minute: minute))!
 }
 
 private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask] {
@@ -46,6 +46,201 @@ private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask
     #expect(t.text == "foo")
 }
 
+@Test func parsesRepeatedDoneTagsAndRemovesThemFromText() {
+    guard case .task(let task) = parseLine("[] exercise @done(2026-12-20) @done(2026-12-21) @daily") else {
+        Issue.record("expected a recurring task")
+        return
+    }
+
+    #expect(task.text == "exercise")
+    #expect(task.completionDates.count == 2)
+    #expect(task.latestCompletionDate.map { Calendar.current.startOfDay(for: $0) } == day(2026, 12, 21, hour: 0))
+    #expect(task.isCompleted(on: day(2026, 12, 20)))
+    #expect(task.isCompleted(on: day(2026, 12, 21)))
+    #expect(task.isCompleted(on: day(2026, 12, 22)) == false)
+}
+
+@Test func doneTagParsingDeduplicatesAndIgnoresInvalidDates() {
+    guard case .task(let task) = parseLine("[] exercise @done(2026-12-21) @done(2026-12-21) @done(2026-02-30)") else {
+        Issue.record("expected a task")
+        return
+    }
+
+    #expect(task.text == "exercise")
+    #expect(task.completionDates.count == 1)
+    #expect(task.isCompleted(on: day(2026, 12, 21)))
+}
+
+@Test func recurrenceEngineHandlesDailyWeekdayAndSpecificWeekday() {
+    let calendar = Calendar(identifier: .gregorian)
+    let anchor = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let end = calendar.date(from: DateComponents(year: 2026, month: 12, day: 28))!
+
+    let daily = recurringDates(recurrence: .daily, anchor: anchor, from: start, to: end, calendar: calendar)
+    #expect(daily.count == 8)
+
+    let weekdays = recurringDates(recurrence: .weekday, anchor: anchor, from: start, to: end, calendar: calendar)
+    #expect(weekdays.count == 6)
+
+    let monday = recurringDates(recurrence: .specificDay(.monday), anchor: anchor, from: start, to: end, calendar: calendar)
+    #expect(monday.count == 2)
+}
+
+@Test func recurrenceEngineHandlesWeeklyAndMonthlyRules() {
+    let calendar = Calendar(identifier: .gregorian)
+    let anchor = calendar.date(from: DateComponents(year: 2026, month: 1, day: 31))!
+
+    let weeklyEnd = calendar.date(from: DateComponents(year: 2026, month: 2, day: 14))!
+    let weekly = recurringDates(recurrence: .weekly, anchor: anchor, from: anchor, to: weeklyEnd, calendar: calendar)
+    #expect(weekly.count == 3)
+
+    let monthStart = calendar.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+    let monthEnd = calendar.date(from: DateComponents(year: 2026, month: 3, day: 31))!
+    let monthly = recurringDates(recurrence: .monthly, anchor: anchor, from: monthStart, to: monthEnd, calendar: calendar)
+    #expect(monthly.map { calendar.component(.day, from: $0) } == [31, 28, 31])
+}
+
+@Test func completionHistoryCanAddAndRemoveOneOccurrence() {
+    let line = "[] exercise @daily @due(2026-12-21) @done(2026-12-22)"
+    let december21 = day(2026, 12, 21)
+    let december22 = day(2026, 12, 22)
+
+    let added = addingCompletionDate(line, date: december21)
+    guard case .task(let addedTask) = parseLine(added) else {
+        Issue.record("expected a task")
+        return
+    }
+    #expect(addedTask.completionDates.count == 2)
+
+    let removed = removingCompletionDate(added, date: december22)
+    guard case .task(let removedTask) = parseLine(removed) else {
+        Issue.record("expected a task")
+        return
+    }
+    #expect(removedTask.completionDates.count == 1)
+    #expect(removedTask.isCompleted(on: december21))
+    #expect(removedTask.isCompleted(on: december22) == false)
+}
+
+@Test func occurrenceToggleUpdatesOnlyRequestedDate() throws {
+    let (store, _) = try tempStore()
+    try store.write("[] exercise @daily @due(2026-12-21)", to: "Today")
+
+    let checked = try toggleOccurrence(
+        sourceNoteName: "Today",
+        sourceLineIndex: 0,
+        sourceLine: "[] exercise @daily @due(2026-12-21)",
+        occurrenceDate: day(2026, 12, 22),
+        isCompleted: false,
+        in: store
+    )
+    #expect(checked)
+
+    let updated = try store.read("Today")
+    guard case .task(let task) = parseLine(updated) else {
+        Issue.record("expected a task")
+        return
+    }
+    #expect(task.isCompleted(on: day(2026, 12, 22)))
+    #expect(task.isCompleted(on: day(2026, 12, 23)) == false)
+
+    let unchecked = try toggleOccurrence(
+        sourceNoteName: "Today",
+        sourceLineIndex: 0,
+        sourceLine: updated,
+        occurrenceDate: day(2026, 12, 22),
+        isCompleted: true,
+        in: store
+    )
+    #expect(unchecked)
+
+    guard case .task(let afterRemoval) = parseLine(try store.read("Today")) else {
+        Issue.record("expected a task")
+        return
+    }
+    #expect(afterRemoval.completionDates.isEmpty)
+}
+
+@Test func fourReportedLineFormatsParseAndGenerateForToday() {
+    let calendar = Calendar(identifier: .gregorian)
+    let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 26))!
+
+    let lines = [
+        "[] test",
+        "[] hello @daily",
+        "8:00 am test again",
+        "9:00 am [] check what day it is"
+    ]
+
+    let occurrences = generateOccurrences(
+        lines: lines,
+        noteName: "Today",
+        from: today,
+        to: today,
+        fallbackAnchor: today,
+        calendar: calendar
+    )
+
+    #expect(occurrences.count == 4)
+    #expect(occurrences.map { $0.task.text }.sorted() == ["check what day it is", "hello", "test", "test again"])
+
+    guard case .task(let event) = parseLine("8:00 am test again") else {
+        Issue.record("timed event did not parse")
+        return
+    }
+    #expect(event.time?.hour == 8)
+    #expect(event.text == "test again")
+    #expect(event.hasCheckbox == false)
+}
+
+@Test func untimedTaskAndTimedEventAppearInRangeWithoutExplicitDueDate() {
+    let calendar = Calendar(identifier: .gregorian)
+    let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let end = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+
+    let occurrences = generateOccurrences(
+        lines: ["[] test", "8:00 am test event"],
+        noteName: "Today",
+        from: start,
+        to: end,
+        fallbackAnchor: start,
+        calendar: calendar
+    )
+
+    #expect(occurrences.count == 2)
+    #expect(occurrences.map { $0.task.text }.sorted() == ["test", "test event"])
+}
+
+@Test func generatedOccurrencesUseCompletionDates() {
+    let calendar = Calendar(identifier: .gregorian)
+    let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let end = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24))!
+    let lines = ["[] exercise @daily @due(2026-12-21) @done(2026-12-22) @done(2026-12-24)"]
+
+    let occurrences = generateOccurrences(
+        lines: lines,
+        noteName: "Today",
+        from: start,
+        to: end,
+        fallbackAnchor: start,
+        calendar: calendar
+    )
+
+    #expect(occurrences.count == 4)
+    #expect(occurrences.map { $0.task.checked } == [false, true, false, true])
+}
+
+@Test func malformedDoneTagRemainsInTaskText() {
+    guard case .task(let task) = parseLine("[] exercise @done(not-a-date)") else {
+        Issue.record("expected a task")
+        return
+    }
+
+    #expect(task.text == "exercise @done(not-a-date)")
+    #expect(task.completionDates.isEmpty)
+}
+
 @Test func currentTaskIgnoresOtherDays() {
     let now = day(2026, 10, 5, hour: 8)
     let both = parsedTasks(["9:00am [] today @due(2026-10-05)", "7:00pm [] later @due(2026-10-08)"])
@@ -61,9 +256,52 @@ private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask
     #expect(currentTask(from: events, at: day(2026, 10, 5, hour: 15)) == nil)
 }
 
-@Test func carrySkipsPlainEventsKeepsRecurringEvents() {
+@Test func currentTaskChoosesEarliestUpcomingInsteadOfOverdue() {
+    let tasks = parsedTasks([
+        "9:00am [] overdue @due(2026-10-05)",
+        "12:00pm [] noon @due(2026-10-05)",
+        "11:00am [] next @due(2026-10-05)"
+    ])
+
+    #expect(currentTask(from: tasks, at: day(2026, 10, 5, hour: 10, minute: 30))?.task.text == "next")
+}
+
+@Test func currentTaskReturnsNilWhenNoFutureTimedItemExists() {
+    let tasks = parsedTasks([
+        "9:00am [] past @due(2026-10-05)",
+        "11:00am [x] completed @due(2026-10-05)",
+        "[] anytime @due(2026-10-05)"
+    ])
+
+    #expect(currentTask(from: tasks, at: day(2026, 10, 5, hour: 12)) == nil)
+}
+
+@Test func chronologicalSortMatchesSortAndGroupOrdering() {
+    let nextDay = parsedTasks(["8:00am [] next day @due(2026-10-06)"], note: "A")
+    let late = parsedTasks(["11:00am [] late @due(2026-10-05)"], note: "A")
+    let tieZulu = parsedTasks(["9:00am [] zulu @due(2026-10-05)"], note: "Zulu")
+    let tieAlpha = parsedTasks(["9:00am [] alpha @due(2026-10-05)"], note: "Alpha")
+    let untimed = parsedTasks(["[] anytime @due(2026-10-05)"], note: "Alpha")
+    let unsorted = nextDay + late + tieZulu + untimed + tieAlpha
+
+    let sorted = sortTasksChronologically(unsorted)
+    #expect(sorted.map { $0.task.text } == ["alpha", "zulu", "late", "anytime", "next day"])
+
+    let groups = sortAndGroup(unsorted)
+    #expect(groups.map(\.title) == ["scheduled", "anytime"])
+    #expect(groups[0].tasks.map { $0.task.text } == ["alpha", "zulu", "late", "next day"])
+    #expect(groups[1].tasks.map { $0.task.text } == ["anytime"])
+}
+
+@Test func carrySkipsPlainEventsAndKeepsRecurringTemplates() {
     let lines = ["2:00pm class", "9:00 standup @weekday", "[] plain", "[x] done"]
-    #expect(findNeedToCarry(lines: lines, includePlainUnchecked: true) == ["9:00 standup @weekday", "[] plain @carried"])
+    #expect(findNeedToCarry(lines: lines, includePlainUnchecked: true) == ["[] plain @carried"])
+}
+
+@Test func recurringTemplateIsNotMovedByCarryForward() {
+    let lines = ["9:00 standup @daily @due(2026-12-21)"]
+    #expect(carryForwardSingle(lineIndex: 0, lines: lines) == lines)
+    #expect(applyCarryForward(lines: lines) == lines)
 }
 
 @Test func carryForwardSingleIgnoresEvents() {

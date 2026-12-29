@@ -14,10 +14,8 @@ public func findNeedToCarry(lines: [String], includePlainUnchecked: Bool) -> [St
         let parsedLine = parseLine(line)
         
         if case .task(let task) = parsedLine {
-            if task.recurrence != .none {
-                result.append(line)
-            }
-            else if includePlainUnchecked && !task.checked && !task.isCarried && task.hasCheckbox {
+            if task.recurrence == .none,
+               includePlainUnchecked && !task.checked && !task.isCarried && task.hasCheckbox {
                 result.append(line + " @carried")
             }
         }
@@ -71,11 +69,8 @@ public func carryForwardSingle(lineIndex: Int, lines: [String]) -> [String] {
     
     result.remove(at: lineIndex)
     
-    if task.recurrence != .none {
-        result.insert(line, at: 0)
-    } else {
-        result.insert(line + " @carried", at: 0)
-    }
+    guard task.recurrence == .none else { return lines }
+    result.insert(line + " @carried", at: 0)
     
     return result
 }

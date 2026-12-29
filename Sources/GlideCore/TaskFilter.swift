@@ -70,16 +70,45 @@ public func filterBySource(_ tasks: [NoteTask], source: TaskSource) -> [NoteTask
     }
 }
 
-public func sortAndGroup(_ tasks: [NoteTask]) -> [TaskGroup] {
-    let timed = tasks
-        .filter { $0.task.time != nil }
-        .sorted {
-            let a = $0.task.time!.hour * 60 + $0.task.time!.minute
-            let b = $1.task.time!.hour * 60 + $1.task.time!.minute
-            return a < b
+public func sortTasksChronologically(_ tasks: [NoteTask]) -> [NoteTask] {
+    let calendar = Calendar.current
+    return tasks.sorted { line1, line2 in
+        switch (line1.task.dueDate, line2.task.dueDate) {
+        case let (day1?, day2?):
+            let day1 = calendar.startOfDay(for: day1)
+            let day2 = calendar.startOfDay(for: day2)
+            if day1 != day2 { return day1 < day2 }
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        default:
+            break
         }
-    
-    let untimed = tasks.filter { $0.task.time == nil }
+
+        let line1Minutes = line1.task.time.map { $0.hour * 60 + $0.minute }
+        let line2Minutes = line2.task.time.map { $0.hour * 60 + $0.minute }
+        switch (line1Minutes, line2Minutes) {
+        case let (left?, right?) where left != right:
+            return left < right
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        default:
+            break
+        }
+
+        if line1.noteName != line2.noteName { return line1.noteName < line2.noteName }
+        if line1.lineIndex != line2.lineIndex { return line1.lineIndex < line2.lineIndex }
+        return line1.line < line2.line
+    }
+}
+
+public func sortAndGroup(_ tasks: [NoteTask]) -> [TaskGroup] {
+    let sorted = sortTasksChronologically(tasks)
+    let timed = sorted.filter { $0.task.time != nil }
+    let untimed = sorted.filter { $0.task.time == nil }
     
     var groups: [TaskGroup] = []
     if !timed.isEmpty { groups.append(TaskGroup(title: "scheduled", tasks: timed)) }
@@ -96,23 +125,12 @@ public func currentTask(from tasks: [NoteTask], at date: Date = Date()) -> NoteT
     }
     
     let now = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
-    let timedUnchecked = dueToday.filter { $0.task.time != nil && !$0.task.checked }
-    
-    let overdue = timedUnchecked
-        .filter { $0.task.hasCheckbox && $0.task.time!.hour * 60 + $0.task.time!.minute <= now }
-        .sorted { $0.task.time!.hour * 60 + $0.task.time!.minute > $1.task.time!.hour * 60 + $1.task.time!.minute }
-        .first
-    
-    if let overdue = overdue { return overdue }
-    
-    let upcoming = timedUnchecked
-        .filter { $0.task.time!.hour * 60 + $0.task.time!.minute > now }
-        .sorted { $0.task.time!.hour * 60 + $0.task.time!.minute < $1.task.time!.hour * 60 + $1.task.time!.minute }
-        .first
-    
-    if let upcoming = upcoming { return upcoming }
-    
-    return dueToday.first { $0.task.time == nil && !$0.task.checked }
+    let upcoming = sortTasksChronologically(dueToday.filter { task in
+        guard !task.task.checked, let time = task.task.time else { return false }
+        return time.hour * 60 + time.minute > now
+    }).first
+
+    return upcoming
 }
 
 public func fetchAllTasks(from store: NoteStore) throws -> [NoteTask] {
@@ -132,17 +150,58 @@ public func getTaskPanel(
     currentNoteName: String,
     scope: TaskScope,
     source: TaskSource,
-    store: NoteStore
+    store: NoteStore,
+    calendar: Calendar = .current
 ) throws -> (groups: [TaskGroup], current: NoteTask?, all: [NoteTask]) {
+    let now = Date()
+    let start: Date
+    let end: Date
+
+    switch scope {
+    case .today:
+        start = calendar.startOfDay(for: now)
+        end = calendar.date(byAdding: .day, value: 1, to: start)!.addingTimeInterval(-1)
+    case .thisWeek:
+        let interval = calendar.dateInterval(of: .weekOfYear, for: now)!
+        start = interval.start
+        end = interval.end.addingTimeInterval(-1)
+    case .thisMonth:
+        let interval = calendar.dateInterval(of: .month, for: now)!
+        start = interval.start
+        end = interval.end.addingTimeInterval(-1)
+    case .anyDate:
+        start = calendar.startOfDay(for: now)
+        end = calendar.date(byAdding: .month, value: 12, to: start)!.addingTimeInterval(-1)
+    }
+
     let all: [NoteTask]
-    
+
     switch source {
     case .currentNote:
-        all = fetchTasks(lines: currentLines, noteName: currentNoteName)
+        all = expandTasksAsNoteTasks(
+            lines: currentLines,
+            noteName: currentNoteName,
+            from: start,
+            to: end,
+            fallbackAnchor: calendar.startOfDay(for: now),
+            calendar: calendar
+        )
     case .allNotes:
-        all = try fetchAllTasks(from: store)
+        var expanded: [NoteTask] = []
+        for name in try store.listNotes() {
+            let text = try store.read(name)
+            expanded.append(contentsOf: expandTasksAsNoteTasks(
+                lines: text.components(separatedBy: "\n"),
+                noteName: name,
+                from: start,
+                to: end,
+                fallbackAnchor: calendar.startOfDay(for: now),
+                calendar: calendar
+            ))
+        }
+        all = expanded
     }
-    
+
     let bySource = filterBySource(all, source: source)
     let byScope = filterByScope(bySource, scope: scope)
     let groups = sortAndGroup(byScope)

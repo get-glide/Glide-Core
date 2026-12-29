@@ -42,7 +42,7 @@ private func parseCheckbox(line: String) -> (checked: Bool, remainder: String)? 
     return nil
 }
 
-private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried: Bool, createdDate: Date?, dueDate: Date?, hasDueDate: Bool, remainder: String) {
+private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried: Bool, createdDate: Date?, dueDate: Date?, hasDueDate: Bool, completionDates: [Date], remainder: String) {
     let recurrenceRegex = /\s*@(daily|weekly|weekday|monthly|mon|tue|wed|thu|fri|sat|sun)\b/.ignoresCase()
     let carriedRegex = /\s*@carried\b/.ignoresCase()
     let dueDateNilRegex = /\s*@due\(nil\)/.ignoresCase()
@@ -55,6 +55,7 @@ private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried
     var createdDate: Date? = nil
     var dueDate: Date? = nil
     var hasDueDate: Bool = false
+    var completionDates: [Date] = []
     
     if let match = remainder.firstMatch(of: carriedRegex) {
         isCarried = true
@@ -107,8 +108,30 @@ private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried
         remainder = remainder.replacingCharacters(in: match.range, with: "").trimmingCharacters(in: .whitespaces)
         hasDueDate = true
     }
-    
-    return (recurrence, isCarried, createdDate, dueDate, hasDueDate, remainder)
+
+    let completionRegex = /@done\((\d{4}-\d{2}-\d{2})\)/.ignoresCase()
+    var completionSearchText = remainder
+
+    while let match = completionSearchText.firstMatch(of: completionRegex) {
+        let dateString = String(match.1)
+        let formatter = makeTagDateFormatter()
+        if let date = formatter.date(from: dateString),
+           formatter.string(from: date) == dateString {
+            let normalized = Calendar.current.startOfDay(for: date)
+            if !completionDates.contains(normalized) {
+                completionDates.append(normalized)
+            }
+        }
+
+        completionSearchText.replaceSubrange(match.range, with: "")
+    }
+
+    remainder = completionSearchText
+
+    completionDates.sort()
+    remainder = remainder.trimmingCharacters(in: .whitespaces)
+
+    return (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, remainder)
 }
 
 public func parseLine(_ line: String) -> ParsedLine {
@@ -127,21 +150,21 @@ public func parseLine(_ line: String) -> ParsedLine {
     
     if let (taskTime, timeRemainder) = parseTime(line: remainder) {
         if let (checked, checkboxRemainder) = parseCheckbox(line: timeRemainder) {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, taskText) = parseRecurrence(line: checkboxRemainder)
-            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, headingLevel: headingLevel))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: checkboxRemainder)
+            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel))
         } else {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, taskText) = parseRecurrence(line: timeRemainder)
-            return .task(TaskLine(text: taskText, time: taskTime, checked: false, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, headingLevel: headingLevel, hasCheckbox: false))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: timeRemainder)
+            return .task(TaskLine(text: taskText, time: taskTime, checked: false, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel, hasCheckbox: false))
         }
     }
     
     if let (checked, checkboxRemainder) = parseCheckbox(line: remainder) {
         if let (taskTime, timeRemainder) = parseTime(line: checkboxRemainder) {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, taskText) = parseRecurrence(line: timeRemainder)
-            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, headingLevel: headingLevel))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: timeRemainder)
+            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel))
         } else {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, taskText) = parseRecurrence(line: checkboxRemainder)
-            return .task(TaskLine(text: taskText, time: nil, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, headingLevel: headingLevel))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: checkboxRemainder)
+            return .task(TaskLine(text: taskText, time: nil, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel))
         }
     }
     

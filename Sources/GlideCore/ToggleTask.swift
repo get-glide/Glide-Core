@@ -39,6 +39,33 @@ private func flipped(_ line: String, _ range: Range<String.Index>, wasChecked: B
 }
 
 @discardableResult
+public func toggleOccurrence(
+    sourceNoteName: String,
+    sourceLineIndex: Int,
+    sourceLine: String,
+    occurrenceDate: Date,
+    isCompleted: Bool,
+    in store: NoteStore,
+    calendar: Calendar = .current
+) throws -> Bool {
+    let contents = try store.read(sourceNoteName)
+    var lines = contents.components(separatedBy: "\n")
+
+    guard lines.indices.contains(sourceLineIndex),
+          lines[sourceLineIndex] == sourceLine,
+          case .task(let task) = parseLine(sourceLine),
+          task.recurrence != .none else { return false }
+
+    let updated = isCompleted
+        ? removingCompletionDate(sourceLine, date: occurrenceDate, calendar: calendar)
+        : addingCompletionDate(sourceLine, date: occurrenceDate, calendar: calendar)
+
+    lines[sourceLineIndex] = updated
+    try store.write(lines.joined(separator: "\n"), to: sourceNoteName)
+    return true
+}
+
+@discardableResult
 public func toggleTask(_ task: NoteTask, in store: NoteStore) throws -> Bool {
     let contents = try store.read(task.noteName)
     var lines = contents.components(separatedBy: "\n")

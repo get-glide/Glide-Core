@@ -16,6 +16,7 @@ public struct TaskLine {
     public var createdDate: Date?
     public var dueDate: Date?
     public var hasDueDate: Bool
+    public var completionDates: [Date]
     public var headingLevel: Int?
     public var hasCheckbox: Bool
     
@@ -28,6 +29,7 @@ public struct TaskLine {
         createdDate: Date? = nil,
         dueDate: Date? = nil,
         hasDueDate: Bool = false,
+        completionDates: [Date] = [],
         headingLevel: Int? = nil,
         hasCheckbox: Bool = true
     ) {
@@ -39,7 +41,27 @@ public struct TaskLine {
         self.createdDate = createdDate
         self.dueDate = dueDate
         self.hasDueDate = hasDueDate
+        let calendar = Calendar.current
+        var uniqueDates: [Date] = []
+        for date in completionDates {
+            let normalized = calendar.startOfDay(for: date)
+            if !uniqueDates.contains(normalized) {
+                uniqueDates.append(normalized)
+            }
+        }
+        self.completionDates = uniqueDates.sorted()
         self.headingLevel = headingLevel
         self.hasCheckbox = hasCheckbox
+    }
+
+    public var latestCompletionDate: Date? {
+        completionDates.last
+    }
+
+    public func isCompleted(on date: Date, calendar: Calendar = .current) -> Bool {
+        let target = calendar.startOfDay(for: date)
+        return completionDates.contains { completionDate in
+            calendar.startOfDay(for: completionDate) == target
+        }
     }
 }
