@@ -42,7 +42,35 @@ private func parseCheckbox(line: String) -> (checked: Bool, remainder: String)? 
     return nil
 }
 
-private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried: Bool, createdDate: Date?, dueDate: Date?, hasDueDate: Bool, completionDates: [Date], remainder: String) {
+private func weekdayTag(_ tag: String) -> Weekday? {
+    switch tag {
+    case "mon": .monday
+    case "tue": .tuesday
+    case "wed": .wednesday
+    case "thu": .thursday
+    case "fri": .friday
+    case "sat": .saturday
+    case "sun": .sunday
+    default: nil
+    }
+}
+
+private func weekdays(from start: Weekday, through end: Weekday) -> [Weekday] {
+    let order: [Weekday] = [.monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday]
+    guard let startIndex = order.firstIndex(of: start),
+          let endIndex = order.firstIndex(of: end) else { return [] }
+
+    var result: [Weekday] = []
+    var index = startIndex
+    while true {
+        result.append(order[index])
+        if index == endIndex { return result }
+        index = (index + 1) % order.count
+    }
+}
+
+private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried: Bool, createdDate: Date?, dueDate: Date?, hasDueDate: Bool, completionDates: [Date], excludedDates: [Date], extraDates: [Date], remainder: String) {
+    let weekdayRangeRegex = /@(mon|tue|wed|thu|fri|sat|sun)\s*-\s*@(mon|tue|wed|thu|fri|sat|sun)\b/.ignoresCase()
     let recurrenceRegex = /\s*@(daily|weekly|weekday|monthly|mon|tue|wed|thu|fri|sat|sun)\b/.ignoresCase()
     let carriedRegex = /\s*@carried\b/.ignoresCase()
     let dueDateNilRegex = /\s*@due\(nil\)/.ignoresCase()
@@ -56,32 +84,50 @@ private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried
     var dueDate: Date? = nil
     var hasDueDate: Bool = false
     var completionDates: [Date] = []
+    var excludedDates: [Date] = []
+    var extraDates: [Date] = []
     
     if let match = remainder.firstMatch(of: carriedRegex) {
         isCarried = true
         remainder = remainder.replacingCharacters(in: match.range, with: "").trimmingCharacters(in: .whitespaces)
     }
     
-    if let match = remainder.firstMatch(of: recurrenceRegex) {
-        let tag = match.1.lowercased()
-        
-        switch tag {
-            case "daily":    recurrence = .daily
-            case "weekly":   recurrence = .weekly
-            case "weekday":  recurrence = .weekday
-            case "monthly":  recurrence = .monthly
-            case "mon":      recurrence = .specificDay(.monday)
-            case "tue":      recurrence = .specificDay(.tuesday)
-            case "wed":      recurrence = .specificDay(.wednesday)
-            case "thu":      recurrence = .specificDay(.thursday)
-            case "fri":      recurrence = .specificDay(.friday)
-            case "sat":      recurrence = .specificDay(.saturday)
-            case "sun":      recurrence = .specificDay(.sunday)
-            default:         recurrence = .none
+    var selectedWeekdays: [Weekday] = []
+    while let match = remainder.firstMatch(of: weekdayRangeRegex) {
+        let firstDay = weekdayTag(String(match.1).lowercased())
+        let lastDay = weekdayTag(String(match.2).lowercased())
+        if let firstDay, let lastDay {
+            selectedWeekdays.append(contentsOf: weekdays(from: firstDay, through: lastDay))
         }
-        
-        let remaining = remainder.replacingCharacters(in: match.range, with: "")
-        remainder = remaining.trimmingCharacters(in: .whitespaces)
+        remainder.replaceSubrange(match.range, with: "")
+    }
+
+    var recurrenceTags: [String] = []
+    while let match = remainder.firstMatch(of: recurrenceRegex) {
+        recurrenceTags.append(String(match.1).lowercased())
+        remainder.replaceSubrange(match.range, with: "")
+    }
+    remainder = remainder.trimmingCharacters(in: .whitespaces)
+    selectedWeekdays.append(contentsOf: recurrenceTags.compactMap(weekdayTag))
+
+    let hasNonWeekdayTag = recurrenceTags.contains { weekdayTag($0) == nil }
+    if !hasNonWeekdayTag, !selectedWeekdays.isEmpty {
+        let weekdays = Set(selectedWeekdays)
+        if weekdays.count == 1, let weekday = weekdays.first {
+            recurrence = .specificDay(weekday)
+        } else {
+            recurrence = .specificDays(weekdays)
+        }
+    } else if let tag = recurrenceTags.first(where: { weekdayTag($0) == nil }) {
+        switch tag {
+        case "daily": recurrence = .daily
+        case "weekly": recurrence = .weekly
+        case "weekday": recurrence = .weekday
+        case "monthly": recurrence = .monthly
+        default: break
+        }
+    } else if let weekday = selectedWeekdays.first {
+        recurrence = .specificDay(weekday)
     }
     
     
@@ -109,6 +155,40 @@ private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried
         hasDueDate = true
     }
 
+    let excludedRegex = /@skip\((\d{4}-\d{2}-\d{2})\)/.ignoresCase()
+    var excludedSearchText = remainder
+
+    while let match = excludedSearchText.firstMatch(of: excludedRegex) {
+        let dateString = String(match.1)
+        let formatter = makeTagDateFormatter()
+        if let date = formatter.date(from: dateString),
+           formatter.string(from: date) == dateString {
+            let normalized = Calendar.current.startOfDay(for: date)
+            if !excludedDates.contains(normalized) {
+                excludedDates.append(normalized)
+            }
+        }
+        excludedSearchText.replaceSubrange(match.range, with: "")
+    }
+    remainder = excludedSearchText
+
+    let extraRegex = /@extra\((\d{4}-\d{2}-\d{2})\)/.ignoresCase()
+    var extraSearchText = remainder
+
+    while let match = extraSearchText.firstMatch(of: extraRegex) {
+        let dateString = String(match.1)
+        let formatter = makeTagDateFormatter()
+        if let date = formatter.date(from: dateString),
+           formatter.string(from: date) == dateString {
+            let normalized = Calendar.current.startOfDay(for: date)
+            if !extraDates.contains(normalized) {
+                extraDates.append(normalized)
+            }
+        }
+        extraSearchText.replaceSubrange(match.range, with: "")
+    }
+    remainder = extraSearchText
+
     let completionRegex = /@done\((\d{4}-\d{2}-\d{2})\)/.ignoresCase()
     var completionSearchText = remainder
 
@@ -129,9 +209,11 @@ private func parseRecurrence(line: String) -> (recurrence: Recurrence, isCarried
     remainder = completionSearchText
 
     completionDates.sort()
+    excludedDates.sort()
+    extraDates.sort()
     remainder = remainder.trimmingCharacters(in: .whitespaces)
 
-    return (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, remainder)
+    return (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, excludedDates, extraDates, remainder)
 }
 
 public func parseLine(_ line: String) -> ParsedLine {
@@ -150,21 +232,21 @@ public func parseLine(_ line: String) -> ParsedLine {
     
     if let (taskTime, timeRemainder) = parseTime(line: remainder) {
         if let (checked, checkboxRemainder) = parseCheckbox(line: timeRemainder) {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: checkboxRemainder)
-            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, excludedDates, extraDates, taskText) = parseRecurrence(line: checkboxRemainder)
+            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, excludedDates: excludedDates, extraDates: extraDates, headingLevel: headingLevel))
         } else {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: timeRemainder)
-            return .task(TaskLine(text: taskText, time: taskTime, checked: false, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel, hasCheckbox: false))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, excludedDates, extraDates, taskText) = parseRecurrence(line: timeRemainder)
+            return .task(TaskLine(text: taskText, time: taskTime, checked: false, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, excludedDates: excludedDates, extraDates: extraDates, headingLevel: headingLevel, hasCheckbox: false))
         }
     }
     
     if let (checked, checkboxRemainder) = parseCheckbox(line: remainder) {
         if let (taskTime, timeRemainder) = parseTime(line: checkboxRemainder) {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: timeRemainder)
-            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, excludedDates, extraDates, taskText) = parseRecurrence(line: timeRemainder)
+            return .task(TaskLine(text: taskText, time: taskTime, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, excludedDates: excludedDates, extraDates: extraDates, headingLevel: headingLevel))
         } else {
-            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, taskText) = parseRecurrence(line: checkboxRemainder)
-            return .task(TaskLine(text: taskText, time: nil, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, headingLevel: headingLevel))
+            let (recurrence, isCarried, createdDate, dueDate, hasDueDate, completionDates, excludedDates, extraDates, taskText) = parseRecurrence(line: checkboxRemainder)
+            return .task(TaskLine(text: taskText, time: nil, checked: checked, recurrence: recurrence, isCarried: isCarried, createdDate: createdDate, dueDate: dueDate, hasDueDate: hasDueDate, completionDates: completionDates, excludedDates: excludedDates, extraDates: extraDates, headingLevel: headingLevel))
         }
     }
     

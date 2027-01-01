@@ -21,6 +21,7 @@ public enum TaskScope {
     case today
     case thisWeek
     case thisMonth
+    case month(Date)
     case anyDate
 }
 
@@ -55,6 +56,11 @@ public func filterByScope(_ tasks: [NoteTask], scope: TaskScope) -> [NoteTask] {
         return tasks.filter { task in
             guard let due = task.task.dueDate else { return false }
             return Calendar.current.isDate(due, equalTo: Date(), toGranularity: .month)
+        }
+    case .month(let month):
+        return tasks.filter { task in
+            guard let due = task.task.dueDate else { return false }
+            return Calendar.current.isDate(due, equalTo: month, toGranularity: .month)
         }
     case .anyDate:
         return tasks.filter { $0.task.dueDate != nil }
@@ -153,6 +159,29 @@ public func getTaskPanel(
     store: NoteStore,
     calendar: Calendar = .current
 ) throws -> (groups: [TaskGroup], current: NoteTask?, all: [NoteTask]) {
+    var documents: [String: [String]] = [:]
+    for name in try store.listNotes() {
+        documents[name] = try store.read(name).components(separatedBy: "\n")
+    }
+    documents[currentNoteName] = currentLines
+
+    return getTaskPanel(
+        documents: documents,
+        currentNoteName: currentNoteName,
+        scope: scope,
+        source: source,
+        calendar: calendar
+    )
+}
+
+public func getTaskPanel(
+    documents: [String: [String]],
+    currentNoteName: String,
+    scope: TaskScope,
+    source: TaskSource,
+    calendar: Calendar = .current
+) -> (groups: [TaskGroup], current: NoteTask?, all: [NoteTask]) {
+    let currentLines = documents[currentNoteName] ?? []
     let now = Date()
     let start: Date
     let end: Date
@@ -167,6 +196,10 @@ public func getTaskPanel(
         end = interval.end.addingTimeInterval(-1)
     case .thisMonth:
         let interval = calendar.dateInterval(of: .month, for: now)!
+        start = interval.start
+        end = interval.end.addingTimeInterval(-1)
+    case .month(let month):
+        let interval = calendar.dateInterval(of: .month, for: month)!
         start = interval.start
         end = interval.end.addingTimeInterval(-1)
     case .anyDate:
@@ -188,10 +221,9 @@ public func getTaskPanel(
         )
     case .allNotes:
         var expanded: [NoteTask] = []
-        for name in try store.listNotes() {
-            let text = try store.read(name)
+        for (name, lines) in documents {
             expanded.append(contentsOf: expandTasksAsNoteTasks(
-                lines: text.components(separatedBy: "\n"),
+                lines: lines,
                 noteName: name,
                 from: start,
                 to: end,
@@ -206,8 +238,21 @@ public func getTaskPanel(
     let byScope = filterByScope(bySource, scope: scope)
     let groups = sortAndGroup(byScope)
     let current = currentTask(from: byScope)
-    
-    return (groups, current, all)
+
+    let undatedSourceTasks: [NoteTask]
+    switch source {
+    case .currentNote:
+        undatedSourceTasks = fetchTasks(lines: currentLines, noteName: currentNoteName)
+    case .allNotes:
+        undatedSourceTasks = documents.flatMap { name, lines in
+            fetchTasks(lines: lines, noteName: name)
+        }
+    }
+    let explicitlyUndated = undatedSourceTasks.filter {
+        $0.task.hasDueDate && $0.task.dueDate == nil && $0.task.recurrence == .none
+    }
+
+    return (groups, current, all + explicitlyUndated)
 }
 
 public func overdueTasks(_ tasks: [NoteTask], now: Date = Date()) -> [NoteTask] {

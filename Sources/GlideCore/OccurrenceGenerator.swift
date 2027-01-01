@@ -19,6 +19,7 @@ public func generateOccurrences(
 
         if task.recurrence == .none {
             guard let dueDate = task.dueDate else {
+                if task.hasDueDate { continue }
                 guard let anchor = recurrenceAnchor(for: task, fallback: fallbackAnchor) else { continue }
                 let occurrenceDay = calendar.startOfDay(for: anchor)
                 guard occurrenceDay >= startDay, occurrenceDay <= endDay else { continue }
@@ -46,13 +47,24 @@ public func generateOccurrences(
         }
 
         guard let anchor = recurrenceAnchor(for: task, fallback: fallbackAnchor) else { continue }
-        let dates = recurringDates(
+        let recurring = recurringDates(
             recurrence: task.recurrence,
             anchor: anchor,
             from: startDay,
             to: endDay,
             calendar: calendar
         )
+        let excluded = Set(task.excludedDates.map { calendar.startOfDay(for: $0) })
+        var dateValues = Set(recurring.filter { !excluded.contains(calendar.startOfDay(for: $0)) })
+
+        for extraDate in task.extraDates {
+            let normalized = calendar.startOfDay(for: extraDate)
+            if normalized >= startDay, normalized <= endDay {
+                dateValues.insert(normalized)
+            }
+        }
+
+        let dates = dateValues.sorted()
 
         for date in dates {
             occurrences.append(TaskOccurrence(

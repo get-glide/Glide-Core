@@ -61,6 +61,10 @@ private func recurrenceMatches(
         let weekday = calendar.component(.weekday, from: candidate)
         return weekday == calendarWeekday(glideWeekday)
 
+    case .specificDays(let weekdays):
+        let weekday = calendar.component(.weekday, from: candidate)
+        return weekdays.contains { calendarWeekday($0) == weekday }
+
     case .weekly:
         let anchorStart = calendar.startOfDay(for: anchor)
         let candidateStart = calendar.startOfDay(for: candidate)

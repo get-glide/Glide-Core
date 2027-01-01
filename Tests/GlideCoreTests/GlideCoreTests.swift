@@ -16,6 +16,17 @@ private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask
     #expect(result.map { $0.task.text } == ["a", "c"])
 }
 
+@Test func monthScopeUsesRequestedMonth() {
+    let february = day(2027, 2, 1)
+    let tasks = parsedTasks([
+        "[] january @due(2027-01-31)",
+        "[] february @due(2027-02-14)",
+        "[] march @due(2027-03-01)"
+    ])
+
+    #expect(filterByScope(tasks, scope: .month(february)).map { $0.task.text } == ["february"])
+}
+
 @Test func hasCheckboxFlag() {
     func flag(_ line: String) -> Bool? {
         if case .task(let t) = parseLine(line) { return t.hasCheckbox }
@@ -85,6 +96,73 @@ private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask
 
     let monday = recurringDates(recurrence: .specificDay(.monday), anchor: anchor, from: start, to: end, calendar: calendar)
     #expect(monday.count == 2)
+}
+
+@Test func weekdayRecurrenceTagsGenerateForEachNamedDay() {
+    let calendar = Calendar(identifier: .gregorian)
+    let monday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let sunday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 27))!
+    let cases: [(String, Weekday, Int)] = [
+        ("mon", .monday, 21),
+        ("tue", .tuesday, 22),
+        ("wed", .wednesday, 23),
+        ("thu", .thursday, 24),
+        ("fri", .friday, 25),
+        ("sat", .saturday, 26),
+        ("sun", .sunday, 27)
+    ]
+
+    for (tag, weekday, dayOfMonth) in cases {
+        guard case .task(let task) = parseLine("[] check @\(tag)") else {
+            Issue.record("expected @\(tag) to parse as a task")
+            continue
+        }
+        #expect(task.recurrence == .specificDay(weekday))
+        #expect(task.text == "check")
+
+        let dates = generateOccurrences(
+            lines: ["[] check @\(tag)"],
+            noteName: "Today",
+            from: monday,
+            to: sunday,
+            fallbackAnchor: monday,
+            calendar: calendar
+        ).map(\.occurrenceDate)
+        let expected = calendar.date(from: DateComponents(year: 2026, month: 12, day: dayOfMonth))!
+        #expect(dates == [expected])
+    }
+}
+
+@Test func weekdayRangeTagsAndMultipleWeekdaysParseTogether() {
+    let calendar = Calendar(identifier: .gregorian)
+    let monday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let sunday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 27))!
+
+    guard case .task(let rangeTask) = parseLine("[] check @mon-@sun") else {
+        Issue.record("expected weekday range to parse as a task")
+        return
+    }
+    #expect(rangeTask.recurrence == .specificDays(Set([
+        .monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday
+    ])))
+    #expect(rangeTask.text == "check")
+
+    let allWeek = generateOccurrences(
+        lines: ["[] check @mon-@sun"],
+        noteName: "Today",
+        from: monday,
+        to: sunday,
+        fallbackAnchor: monday,
+        calendar: calendar
+    )
+    #expect(allWeek.count == 7)
+
+    guard case .task(let selectedDaysTask) = parseLine("[] check @mon @wed @fri") else {
+        Issue.record("expected multiple weekday tags to parse as a task")
+        return
+    }
+    #expect(selectedDaysTask.recurrence == .specificDays(Set([.monday, .wednesday, .friday])))
+    #expect(selectedDaysTask.text == "check")
 }
 
 @Test func recurrenceEngineHandlesWeeklyAndMonthlyRules() {
@@ -210,6 +288,78 @@ private func parsedTasks(_ lines: [String], note: String = "Today") -> [NoteTask
 
     #expect(occurrences.count == 2)
     #expect(occurrences.map { $0.task.text }.sorted() == ["test", "test event"])
+}
+
+@Test func rescheduleReplacesDateAndTimeForTaskAndEvent() {
+    let calendar = Calendar(identifier: .gregorian)
+    let oldDate = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let newDate = calendar.date(from: DateComponents(year: 2026, month: 12, day: 26))!
+
+    let taskLine = rescheduledLine(
+        "9:00 am [] check @due(2026-12-21)",
+        occurrenceDate: oldDate,
+        to: newDate,
+        time: TaskTime(hour: 10, minute: 30),
+        calendar: calendar
+    )
+    #expect(taskLine?.contains("@due(2026-12-26)") == true)
+    #expect(taskLine?.contains("10:30") == true)
+
+    let eventLine = rescheduledLine(
+        "8:00 am test again @due(2026-12-21)",
+        occurrenceDate: oldDate,
+        to: newDate,
+        time: TaskTime(hour: 11, minute: 15),
+        calendar: calendar
+    )
+    #expect(eventLine?.contains("@due(2026-12-26)") == true)
+    #expect(eventLine?.contains("11:15") == true)
+    #expect(eventLine?.contains("[]") == false)
+}
+
+@Test func rescheduleRecurringOccurrenceUsesSkipAndExtraDates() {
+    let calendar = Calendar(identifier: .gregorian)
+    let oldDate = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+    let newDate = calendar.date(from: DateComponents(year: 2026, month: 12, day: 26))!
+
+    let updated = rescheduledLine(
+        "[] hello @daily @due(2026-12-21)",
+        occurrenceDate: oldDate,
+        to: newDate,
+        calendar: calendar
+    )
+
+    #expect(updated?.contains("@skip(2026-12-21)") == true)
+    #expect(updated?.contains("@extra(2026-12-26)") == true)
+
+    let occurrences = generateOccurrences(
+        lines: [updated ?? ""],
+        noteName: "Today",
+        from: calendar.date(from: DateComponents(year: 2026, month: 12, day: 21))!,
+        to: newDate,
+        fallbackAnchor: oldDate,
+        calendar: calendar
+    )
+    let days = occurrences.map { calendar.component(.day, from: $0.occurrenceDate) }
+    #expect(days.contains(21) == false)
+    #expect(days.contains(26))
+}
+
+@Test func explicitDueNilTaskStaysOutOfDatedOccurrences() {
+    let calendar = Calendar(identifier: .gregorian)
+    let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 26))!
+    let documents = ["Today": ["[] someday @due(nil)"]]
+
+    let panel = getTaskPanel(
+        documents: documents,
+        currentNoteName: "Today",
+        scope: .today,
+        source: .currentNote(name: "Today"),
+        calendar: calendar
+    )
+
+    #expect(panel.groups.flatMap(\.tasks).isEmpty)
+    #expect(panel.all.map { $0.task.text } == ["someday"])
 }
 
 @Test func generatedOccurrencesUseCompletionDates() {

@@ -4,11 +4,12 @@ public enum Recurrence: Equatable {
     case weekday
     case monthly
     case specificDay(Weekday)
+    case specificDays(Set<Weekday>)
     case carried
     case none
 }
 
-public enum Weekday {
+public enum Weekday: Hashable {
     case monday
     case tuesday
     case wednesday
